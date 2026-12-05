@@ -90,7 +90,7 @@ def train(d_model1, d_model2, g_global_model, g_local_model,
           
 
           # update the global generator
-          g_global_loss,_ = g_global_model.train_on_batch([X_realA_half,X_realB_half], [X_realC_half])
+          g_global_loss,_ = g_global_model.train_on_batch([X_realA_half,X_realB_half], X_realC_half)
 
           
           d_model1.trainable = False
