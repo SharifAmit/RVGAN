@@ -6,6 +6,7 @@ from keras.models import Model
 from keras.initializers import RandomNormal
 from functools import partial
 from src.losses import *
+import keras.backend as K
 
 class ReflectionPadding2D(Layer):
     def __init__(self, padding=(1, 1), **kwargs):
@@ -22,6 +23,30 @@ class ReflectionPadding2D(Layer):
     def call(self, x, mask=None):
         w_pad,h_pad = self.padding
         return tf.pad(x, [[0,0], [h_pad,h_pad], [w_pad,w_pad], [0,0] ], 'REFLECT')
+
+class FeatureMatchingL1(Layer):
+    """Per-sample weighted L1 distance between discriminator features of the
+    generated and the real label (same weighting as weighted_feature_matching_loss).
+    Inputs: the 6 fake feature maps followed by the 6 real feature maps."""
+    def __init__(self, inner_weight=0.5, **kwargs):
+        super(FeatureMatchingL1, self).__init__(**kwargs)
+        self.inner_weight = inner_weight
+
+    def call(self, inputs):
+        n = len(inputs) // 2
+        fm_loss = 0
+        for i in range(n):
+            w = self.inner_weight if i < 3 else (1 - self.inner_weight)
+            fm_loss += w * K.mean(K.abs(inputs[i] - inputs[n + i]), axis=[1, 2, 3])
+        return fm_loss
+
+    def compute_output_shape(self, input_shape):
+        return (input_shape[0][0],)
+
+def feature_matching_output_loss(y_true, y_pred):
+    # y_pred is already the feature matching distance; y_true is ignored
+    return y_pred
+
 def novel_residual_block(X_input, filters,base):
 
     name_base = base + '/branch'
@@ -250,16 +275,18 @@ def RVgan(g_model_fine,g_model_coarse, d_model1, d_model2,image_shape_fine,image
     # Discriminators Coarse
     dis_out_2_fake = d_model2([in_coarse, gen_out_coarse])
 
-    #feature matching loss
-    fm1 = partial(weighted_feature_matching_loss, image_input=in_fine,real_samples=label_fine, D=d_model1, inner_weight=inner_weight)
-    #fm1 = partial(feature_matching_loss, image_input=in_fine,real_samples=label_fine, D=d_model1)
-    fm2 = partial(weighted_feature_matching_loss, image_input=in_coarse,real_samples=label_coarse, D=d_model2, inner_weight=inner_weight)
-    #fm2 = partial(feature_matching_loss, image_input=in_coarse,real_samples=label_coarse, D=d_model2)
+    #feature matching loss, computed in the graph so it also works with tf.keras
+    dis_out_1_real = d_model1([in_fine, label_fine])
+    dis_out_2_real = d_model2([in_coarse, label_coarse])
+    fm1_out = FeatureMatchingL1(inner_weight, name="fm1")(dis_out_1_fake[1:] + dis_out_1_real[1:])
+    fm2_out = FeatureMatchingL1(inner_weight, name="fm2")(dis_out_2_fake[1:] + dis_out_2_real[1:])
+    fm1 = feature_matching_output_loss
+    fm2 = feature_matching_output_loss
 
     model = Model([in_fine,in_coarse,in_x_coarse,in_fine_mask,in_coarse_mask,label_fine,label_coarse], [dis_out_1_fake[0],
                                                     dis_out_2_fake[0],
-                                                    gen_out_fine,
-                                                    gen_out_coarse,
+                                                    fm1_out,
+                                                    fm2_out,
                                                     gen_out_coarse,
                                                     gen_out_fine,
                                                     gen_out_coarse,
